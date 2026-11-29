@@ -295,6 +295,65 @@ func TestFileAPIListsImportsReplacesAndDeletesProfileFiles(t *testing.T) {
 	}
 }
 
+func TestFileAPIRetriesFailedIndexing(t *testing.T) {
+	manager := newWebFileManager(true, "ready")
+	manager.files["guide.md"] = webFileItem{Path: "guide.md", Status: "failed"}
+	_, handler, _ := newWebFilesHandler(t, manager, nil)
+
+	response := request(handler, http.MethodPost, "/api/files/retry", `{"profile":"artist","path":"guide.md"}`, testOrigin)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("POST /api/files/retry status = %d: %s", response.Code, response.Body.String())
+	}
+	var retried webFileResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &retried); err != nil || retried != (webFileResponse{Path: "guide.md", Status: "indexing"}) {
+		t.Fatalf("retry response = %+v, %v", retried, err)
+	}
+	select {
+	case <-manager.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry scan did not start")
+	}
+
+	response = request(handler, http.MethodGet, "/api/files?profile=artist", "", "")
+	var list webFileList
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &list) != nil || len(list.Items) != 1 || list.Items[0].Status != "indexing" {
+		t.Fatalf("files during retry = %+v (%d %s)", list.Items, response.Code, response.Body.String())
+	}
+	response = request(handler, http.MethodPost, "/api/files/retry", `{"profile":"artist","path":"guide.md"}`, testOrigin)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("retrying an indexing file status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+
+	manager.releaseScan()
+	<-manager.completed
+	response = request(handler, http.MethodGet, "/api/files?profile=artist", "", "")
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &list) != nil || list.Items[0].Status != "ready" {
+		t.Fatalf("files after retry = %+v (%d %s)", list.Items, response.Code, response.Body.String())
+	}
+	response = request(handler, http.MethodPost, "/api/files/retry", `{"profile":"artist","path":"guide.md"}`, testOrigin)
+	if response.Code != http.StatusConflict {
+		t.Fatalf("retrying a ready file status = %d, want 409: %s", response.Code, response.Body.String())
+	}
+	response = request(handler, http.MethodPost, "/api/files/retry", `{"profile":"artist","path":"missing.md"}`, testOrigin)
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("retrying a missing file status = %d, want 404: %s", response.Code, response.Body.String())
+	}
+}
+
+func TestFileAPIRetryRejectsStoppedService(t *testing.T) {
+	manager := newWebFileManager(false, "ready")
+	manager.files["guide.md"] = webFileItem{Path: "guide.md", Status: "failed"}
+	service, handler, _ := newWebFilesHandler(t, manager, nil)
+	service.mu.Lock()
+	service.stopped = true
+	service.mu.Unlock()
+
+	response := request(handler, http.MethodPost, "/api/files/retry", `{"profile":"artist","path":"guide.md"}`, testOrigin)
+	if response.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retry on stopped service status = %d, want 503: %s", response.Code, response.Body.String())
+	}
+}
+
 func TestFileAPIShowsIndexingThenReadyOrFailed(t *testing.T) {
 	for _, finalStatus := range []string{"ready", "failed"} {
 		t.Run(finalStatus, func(t *testing.T) {

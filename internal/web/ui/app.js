@@ -145,6 +145,8 @@ const state = {
 	filePoll: null,
 	fileUploadRequest: null,
 	fileUploadInProgress: false,
+	fileRetryRequest: null,
+	fileRetryPath: "",
 	fileDeletePath: "",
 	statePoll: null,
 	sendAttempt: null,
@@ -1491,7 +1493,7 @@ function updateMemoryTabs() {
 }
 
 function renderFiles() {
-	const focusedPath = document.activeElement?.getAttribute?.("data-file-delete") || "";
+	const focusedPath = document.activeElement?.getAttribute?.("data-file-delete") || document.activeElement?.getAttribute?.("data-file-retry") || "";
 	ui.filesList.replaceChildren();
 	if (state.fileItems.length === 0) {
 		const empty = document.createElement("p");
@@ -1529,6 +1531,20 @@ function renderFiles() {
 		}
 		if (itemStatus === "failed") status.classList.add("text-danger");
 		details.append(name, status);
+		const actions = document.createElement("div");
+		actions.className = "flex shrink-0 items-center gap-1";
+		if (itemStatus === "failed") {
+			const retry = document.createElement("button");
+			retry.type = "button";
+			retry.className = "rounded-lg px-2 py-1.5 text-xs font-medium text-ink transition hover:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50";
+			retry.textContent = state.fileRetryPath === item.path ? "Retrying…" : "Retry";
+			retry.setAttribute("data-file-retry", item.path);
+			retry.setAttribute("aria-label", `Retry indexing ${item.path}`);
+			retry.setAttribute("aria-disabled", String(Boolean(state.fileRetryPath)));
+			retry.disabled = state.recoveryRequired;
+			retry.addEventListener("click", () => void retryProfileFile(item.path));
+			actions.append(retry);
+		}
 		const remove = document.createElement("button");
 		remove.type = "button";
 		remove.className = "grid size-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50";
@@ -1542,13 +1558,14 @@ function renderFiles() {
 		trash.className = "size-4";
 		remove.append(trash);
 		remove.addEventListener("click", () => void deleteProfileFile(item.path));
-		row.append(details, remove);
+		actions.append(remove);
+		row.append(details, actions);
 		ui.filesList.append(row);
 	}
 	state.fileItemsRendered = true;
 	createIcons({ icons });
 	updateFileControls();
-	if (focusedPath) (findFileDeleteButton(focusedPath) || ui.addFilesButton).focus();
+	if (focusedPath) (findFileDeleteButton(focusedPath) || findFileRetryButton(focusedPath) || ui.addFilesButton).focus();
 }
 
 function findFileDeleteButton(filePath) {
@@ -1556,6 +1573,16 @@ function findFileDeleteButton(filePath) {
 	while (pending.length > 0) {
 		const element = pending.pop();
 		if (element?.getAttribute?.("data-file-delete") === filePath) return element;
+		pending.push(...(element?.children || []));
+	}
+	return null;
+}
+
+function findFileRetryButton(filePath) {
+	const pending = [ui.filesList];
+	while (pending.length > 0) {
+		const element = pending.pop();
+		if (element?.getAttribute?.("data-file-retry") === filePath) return element;
 		pending.push(...(element?.children || []));
 	}
 	return null;
@@ -1665,6 +1692,43 @@ async function handleFileSelection() {
 	}
 }
 
+async function retryProfileFile(filePath) {
+	const profileSlug = state.profileSlug;
+	if (!profileSlug || state.fileRetryPath) return;
+	const controller = new AbortController();
+	state.fileRetryPath = filePath;
+	state.fileRetryRequest = controller;
+	const button = findFileRetryButton(filePath);
+	if (button) {
+		button.setAttribute("aria-disabled", "true");
+		button.textContent = "Retrying…";
+	}
+	try {
+		await api("/api/files/retry", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ profile: profileSlug, path: filePath }),
+			signal: controller.signal,
+		});
+		if (controller.signal.aborted || profileSlug !== state.profileSlug) return;
+		await loadFiles({ quiet: true });
+	} catch (error) {
+		if (error.name !== "AbortError" && profileSlug === state.profileSlug) {
+			showStatus(ui.filesStatus, `Could not retry indexing: ${error.message}`, "error");
+		}
+	} finally {
+		if (state.fileRetryRequest === controller) {
+			state.fileRetryRequest = null;
+			state.fileRetryPath = "";
+			const retry = findFileRetryButton(filePath);
+			if (retry) {
+				retry.setAttribute("aria-disabled", "false");
+				retry.textContent = "Retry";
+			}
+		}
+	}
+}
+
 async function deleteProfileFile(filePath) {
 	const profileSlug = state.profileSlug;
 	if (!profileSlug || state.fileDeletePath) return;
@@ -1714,6 +1778,9 @@ function clearProfileScopedData() {
 	state.fileUploadRequest?.abort();
 	state.fileUploadRequest = null;
 	state.fileUploadInProgress = false;
+	state.fileRetryRequest?.abort();
+	state.fileRetryRequest = null;
+	state.fileRetryPath = "";
 	state.fileDeletePath = "";
 	state.fileItems = [];
 	state.fileItemsRendered = false;
