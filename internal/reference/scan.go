@@ -37,13 +37,19 @@ func (s *Service) Scan(parent context.Context, reporters ...startup.Reporter) (d
 		}
 		report.Send(event)
 	}()
-	s.scanMu.Lock()
-	defer s.scanMu.Unlock()
 	ctx, done, err := s.operationContext(parent)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
+	ctx, cancel := context.WithCancel(ctx)
+	scanID := s.registerScan(cancel)
+	defer func() {
+		cancel()
+		s.unregisterScan(scanID)
+	}()
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
 
 	files, err := s.enumerate(ctx)
 	if err != nil {
@@ -153,6 +159,20 @@ func (s *Service) Scan(parent context.Context, reporters ...startup.Reporter) (d
 }
 
 func (s *Service) enumerate(ctx context.Context) ([]scannedFile, error) {
+	all, err := s.enumerateAll(ctx)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]scannedFile, 0, len(all))
+	for _, file := range all {
+		if supportedPath(file.path) {
+			files = append(files, file)
+		}
+	}
+	return files, nil
+}
+
+func (s *Service) enumerateAll(ctx context.Context) ([]scannedFile, error) {
 	var files []scannedFile
 	var walk func(string) error
 	walk = func(dir string) error {
@@ -191,7 +211,7 @@ func (s *Service) enumerate(ctx context.Context) ([]scannedFile, error) {
 					}
 					continue
 				}
-				if info.Mode().IsRegular() && supportedPath(child) {
+				if info.Mode().IsRegular() {
 					files = append(files, scannedFile{path: relativeName(child), info: info})
 				}
 			}

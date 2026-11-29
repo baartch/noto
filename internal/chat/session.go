@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -39,6 +40,32 @@ type NotesSavingCallback func()
 
 // ContextStatusCallback is called when context status changes.
 type ContextStatusCallback func(status string)
+
+// ReferenceFileManager is the optional profile-local reference-file API exposed by a session.
+type ReferenceFileManager interface {
+	ListFiles(context.Context) ([]reference.FileInfo, error)
+	ImportFile(context.Context, string, io.Reader, bool) error
+	DeleteFile(context.Context, string) error
+	ScanFiles(context.Context) ([]reference.Diagnostic, error)
+}
+
+type sessionReferenceFiles struct{ service *reference.Service }
+
+func (r sessionReferenceFiles) ListFiles(ctx context.Context) ([]reference.FileInfo, error) {
+	return r.service.ListFiles(ctx)
+}
+
+func (r sessionReferenceFiles) ImportFile(ctx context.Context, name string, source io.Reader, replace bool) error {
+	return r.service.ImportFile(ctx, name, source, replace)
+}
+
+func (r sessionReferenceFiles) DeleteFile(ctx context.Context, name string) error {
+	return r.service.DeleteFile(ctx, name)
+}
+
+func (r sessionReferenceFiles) ScanFiles(ctx context.Context) ([]reference.Diagnostic, error) {
+	return r.service.Scan(ctx)
+}
 
 // Session manages a single chat session.
 type Session struct {
@@ -94,6 +121,14 @@ type Session struct {
 	onContextStatus ContextStatusCallback
 	onStats         func(provider.Stats)
 	stats           provider.Stats
+}
+
+// ReferenceFiles returns the optional profile-local file manager for this session.
+func (s *Session) ReferenceFiles() ReferenceFileManager {
+	if s.references == nil {
+		return nil
+	}
+	return sessionReferenceFiles{service: s.references}
 }
 
 // NewSession creates a new conversation, assembles the system prompt with
