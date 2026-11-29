@@ -1649,6 +1649,10 @@ async function handleFileSelection() {
 	const file = ui.fileInput.files?.[0];
 	ui.fileInput.value = "";
 	if (!file || !state.profileSlug) return;
+	if (file.size > 16 * 1024 * 1024) {
+		showStatus(ui.filesStatus, `${file.name} is too large. Maximum file size is 16 MiB.`, "error");
+		return;
+	}
 	const profileSlug = state.profileSlug;
 	const controller = new AbortController();
 	state.fileUploadRequest = controller;

@@ -375,6 +375,11 @@ test("submission clears the input and formats the pending bubble before the repl
 	const fileInput = elements.get("#file-input");
 	elements.get("#add-files-button").click();
 	expect(fileInput.clickCount).toBe(1);
+	const uploadsBeforeOversizeSelection = fileUploads.length;
+	fileInput.files = [new File([new Uint8Array(16 * 1024 * 1024 + 1)], "oversized.pdf")];
+	await fileInput.listeners.change();
+	expect(fileUploads).toHaveLength(uploadsBeforeOversizeSelection);
+	expect(renderedText(elements.get("#files-status"))).toContain("16 MiB");
 	fileInput.files = [new File(["guide body"], "draft.md", { type: "text/markdown" })];
 	await fileInput.listeners.change();
 	await Bun.sleep(0);
