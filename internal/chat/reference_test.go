@@ -228,3 +228,36 @@ func TestSessionSendKeepsReferenceTextTemporaryAndAtRequestTail(t *testing.T) {
 	}
 	session.Close(ctx)
 }
+
+func TestSessionReferenceFilesExposesProfileFileOperations(t *testing.T) {
+	db, err := store.OpenForTesting(filepath.Join(t.TempDir(), "profile.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	root := t.TempDir()
+	refs, err := reference.NewService(reference.Options{
+		Root: root, ProfileID: "profile", Repo: store.NewReferenceFileRepo(db),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer refs.Close()
+	manager := (&Session{references: refs}).ReferenceFiles()
+	if manager == nil {
+		t.Fatal("ReferenceFiles() = nil, want profile file manager")
+	}
+	if err := manager.ImportFile(context.Background(), "guide.md", strings.NewReader("guide text"), false); err != nil {
+		t.Fatal(err)
+	}
+	files, err := manager.ListFiles(context.Background())
+	if err != nil || len(files) != 1 || files[0].Path != "guide.md" || files[0].Status != "unindexed" {
+		t.Fatalf("ListFiles() = %#v, %v", files, err)
+	}
+	if _, err := manager.ScanFiles(context.Background()); err != nil {
+		t.Fatalf("ScanFiles() error = %v", err)
+	}
+	if err := manager.DeleteFile(context.Background(), "guide.md"); err != nil {
+		t.Fatal(err)
+	}
+}

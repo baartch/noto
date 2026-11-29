@@ -2,7 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 
 mock.module("lucide", () => ({
-	ArrowUp: {}, Bot: {}, ChevronDown: {}, Copy: {}, Info: {}, LoaderCircle: {}, Mic: {}, MessagesSquare: {}, NotebookPen: {}, Pencil: {}, Send: {}, Settings: {}, Sparkles: {}, UserRound: {}, X: {},
+	ArrowUp: {}, Bot: {}, ChevronDown: {}, Copy: {}, Info: {}, LoaderCircle: {}, Mic: {}, MessagesSquare: {}, NotebookPen: {}, Pencil: {}, Plus: {}, Send: {}, Settings: {}, Sparkles: {}, Trash2: {}, UserRound: {}, X: {},
 	createIcons() {},
 }));
 
@@ -32,13 +32,23 @@ class Element {
 		this.clientHeight = 0;
 	}
 	append(...children) { this.children.push(...children); }
-	replaceChildren(...children) { this.children = children; }
+	replaceChildren(...children) {
+		if (globalThis.document?.activeElement && this.children.some((child) => containsElement(child, globalThis.document.activeElement))) {
+			globalThis.document.activeElement = null;
+		}
+		this.children = children;
+	}
 	setAttribute(name, value) { this.attributes[name] = value; }
 	getAttribute(name) { return this.attributes[name] ?? null; }
 	addEventListener(name, callback) { this.listeners[name] = callback; }
-	focus() { this.focused = true; }
+	focus() { this.focused = true; if (globalThis.document) globalThis.document.activeElement = this; }
+	click() { this.clickCount = (this.clickCount || 0) + 1; this.listeners.click?.({}); }
 	scrollIntoView(options) { this.scrollOptions = options; }
 	get options() { return this.children; }
+}
+
+function containsElement(root, target) {
+	return root === target || (root.children || []).some((child) => containsElement(child, target));
 }
 
 function renderedText(element) {
@@ -54,17 +64,27 @@ function findByAttribute(element, name) {
 	return null;
 }
 
+function findByAttributeValue(element, name, value) {
+	if (element.attributes?.[name] === value) return element;
+	for (const child of element.children || []) {
+		const match = findByAttributeValue(child, name, value);
+		if (match) return match;
+	}
+	return null;
+}
+
 test("submission clears the input and formats the pending bubble before the reply", async () => {
 	const elements = new Map();
 	const windowListeners = {};
 	const documentListeners = {};
-	const memoryTabs = ["daily", "weekly", "monthly"].map((tab) => {
+	const memoryTabs = ["daily", "weekly", "monthly", "files"].map((tab) => {
 		const button = new Element();
 		button.dataset = { memoryTab: tab };
 		return button;
 	});
 	globalThis.document = {
 		visibilityState: "visible",
+		activeElement: null,
 		querySelector(selector) {
 			if (!elements.has(selector)) elements.set(selector, new Element());
 			return elements.get(selector);
@@ -79,14 +99,23 @@ test("submission clears the input and formats the pending bubble before the repl
 	let profileSyncInterval = 0;
 	let syncTimeout;
 	let syncTimeoutMs = 0;
+	let filePollCallback;
+	let filePollTimeoutMs = 0;
+	let confirmResult = false;
+	const confirmMessages = [];
 	globalThis.window = {
 		sessionStorage: { getItem: (key) => sessionValues.get(key) ?? null, setItem: (key, value) => sessionValues.set(key, value), removeItem: (key) => sessionValues.delete(key) },
 		matchMedia: () => ({ matches: true }),
 		addEventListener(name, callback) { windowListeners[name] = callback; },
 		setInterval(callback, interval) { profileSyncCallback = callback; profileSyncInterval = interval; return 1; },
 		clearInterval() {},
-		setTimeout(callback, ms) { syncTimeout = callback; syncTimeoutMs = ms; return 1; },
-		clearTimeout() {},
+		setTimeout(callback, ms) {
+			if (ms === 5000) { syncTimeout = callback; syncTimeoutMs = ms; }
+			if (ms === 1000) { filePollCallback = callback; filePollTimeoutMs = ms; }
+			return ms;
+		},
+		clearTimeout(id) { if (id === 1000) filePollCallback = null; },
+		confirm(message) { confirmMessages.push(message); return confirmResult; },
 	};
 	let finishSend;
 	let rejectSend;
@@ -108,6 +137,8 @@ test("submission clears the input and formats the pending bubble before the repl
 	let hangNextState = false;
 	let delayedMemoryProfile = "";
 	let resolveDelayedMemory;
+	let delayedFilesProfile = "";
+	let resolveDelayedFiles;
 	let failedMemoryTab = "";
 	let deferOlderMemory = false;
 	let resolveOlderMemory;
@@ -118,6 +149,22 @@ test("submission clears the input and formats the pending bubble before the repl
 	const historyProfiles = [];
 	const memoryProfiles = [];
 	const memoryTabRequests = [];
+	const fileListRequests = [];
+	const fileUploads = [];
+	const fileDeletes = [];
+	let finishFileIndexing = false;
+	let deferFileDelete = false;
+	let resolveFileDelete;
+	const fileItems = {
+		artist: [
+			{ path: "nested/guide.md", status: "ready" },
+			{ path: "image.png", status: "unsupported" },
+			{ path: "waiting.txt", status: "indexing" },
+			{ path: "broken.pdf", status: "failed" },
+		],
+		beta: [{ path: "beta-notes.md", status: "ready" }],
+	};
+	const fileContents = new Map([["artist:nested/guide.md", "old guide"]]);
 	globalThis.fetch = async (url, options = {}) => {
 		if (url === "/api/messages") {
 			messageRequests.push(JSON.parse(options.body));
@@ -151,6 +198,43 @@ test("submission clears the input and formats the pending bubble before the repl
 			}
 			const items = profile === "beta" ? [{ id: "beta-memory", content: "beta memory", content_html: "<p>beta memory</p>", created_at: "2026-11-20T00:00:00Z", freshness_state: "stale" }] : [];
 			return { ok: true, json: async () => ({ items, next_offset: null }) };
+		}
+		if (url.startsWith("/api/files?")) {
+			const profile = new URLSearchParams(url.split("?")[1]).get("profile");
+			fileListRequests.push(profile);
+			if (profile === delayedFilesProfile) return new Promise((resolve) => { resolveDelayedFiles = resolve; });
+			if (finishFileIndexing) {
+				for (const item of fileItems[profile] || []) {
+					if (item.status === "indexing") item.status = "ready";
+				}
+				finishFileIndexing = false;
+			}
+			return { ok: true, json: async () => ({ items: (fileItems[profile] || []).map((item) => ({ ...item })) }) };
+		}
+		if (url === "/api/files" && options.method === "POST") {
+			const form = options.body;
+			const profile = form.get("profile");
+			const file = form.get("file");
+			const replace = form.get("replace") === "true";
+			fileUploads.push({ profile, name: file.name, replace });
+			const items = fileItems[profile] || (fileItems[profile] = []);
+			const existing = items.find((item) => item.path === file.name);
+			if (existing && !replace) return { ok: false, status: 409, json: async () => ({ error: { code: "file_exists", message: "a file with this name already exists" } }) };
+			if (existing) existing.status = "indexing";
+			else items.push({ path: file.name, status: "indexing" });
+			fileContents.set(`${profile}:${file.name}`, await file.text());
+			return { ok: true, status: 202, json: async () => ({ path: file.name, status: "indexing" }) };
+		}
+		if (url === "/api/files" && options.method === "DELETE") {
+			const request = JSON.parse(options.body);
+			fileDeletes.push(request);
+			const complete = () => {
+				fileItems[request.profile] = (fileItems[request.profile] || []).filter((item) => item.path !== request.path);
+				fileContents.delete(`${request.profile}:${request.path}`);
+				return { ok: true, status: 204, json: async () => ({}) };
+			};
+			if (deferFileDelete) return new Promise((resolve) => { resolveFileDelete = () => resolve(complete()); });
+			return complete();
 		}
 		if (url === "/api/state") {
 			stateGets++;
@@ -235,6 +319,110 @@ test("submission clears the input and formats the pending bubble before the repl
 	await Bun.sleep(0);
 	expect(memoryTabs[2].attributes["aria-selected"]).toBe("true");
 	expect(renderedText(elements.get("#memory-list"))).toContain("No summaries available yet.");
+	const filesTab = memoryTabs[3];
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	expect(filesTab.attributes["aria-selected"]).toBe("true");
+	expect(elements.get("#memory-panel-content").attributes["aria-labelledby"]).toBe("memory-tab-files");
+	expect(fileListRequests.at(-1)).toBe("artist");
+	let renderedFiles = renderedText(elements.get("#files-list"));
+	expect(renderedFiles).toContain("nested/guide.md");
+	expect(renderedFiles).toContain("image.png");
+	expect(renderedFiles).toContain("Unsupported");
+	expect(renderedFiles).toContain("Indexing");
+	expect(renderedFiles).toContain("Indexing failed");
+	expect(renderedText(elements.get("#files-status"))).not.toContain("Could not");
+	expect(filePollTimeoutMs).toBe(1000);
+	expect(typeof filePollCallback).toBe("function");
+	finishFileIndexing = true;
+	await filePollCallback();
+	await Bun.sleep(0);
+	expect(renderedText(elements.get("#files-list"))).toContain("Indexed");
+	const idleFilesRequests = fileListRequests.length;
+	await profileSyncCallback();
+	await Bun.sleep(0);
+	expect(fileListRequests.length).toBe(idleFilesRequests);
+
+	fileItems.artist.find((item) => item.path === "waiting.txt").status = "indexing";
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	const focusedTrash = findByAttribute(elements.get("#files-list"), "data-file-delete");
+	focusedTrash.focus();
+	expect(document.activeElement.getAttribute("data-file-delete")).toBe("nested/guide.md");
+	finishFileIndexing = true;
+	await filePollCallback();
+	await Bun.sleep(0);
+	expect(document.activeElement?.getAttribute("data-file-delete")).toBe("nested/guide.md");
+
+	fileItems.artist.find((item) => item.path === "waiting.txt").status = "indexing";
+	document.visibilityState = "hidden";
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	const fileReadsWhileHidden = fileListRequests.length;
+	document.visibilityState = "visible";
+	await documentListeners.visibilitychange();
+	await Bun.sleep(0);
+	expect(fileListRequests.length).toBeGreaterThan(fileReadsWhileHidden);
+
+	const originalArtistFiles = fileItems.artist;
+	fileItems.artist = [];
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	expect(renderedText(elements.get("#files-list"))).toContain("No files yet.");
+	fileItems.artist = originalArtistFiles;
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	const fileInput = elements.get("#file-input");
+	elements.get("#add-files-button").click();
+	expect(fileInput.clickCount).toBe(1);
+	fileInput.files = [new File(["guide body"], "draft.md", { type: "text/markdown" })];
+	await fileInput.listeners.change();
+	await Bun.sleep(0);
+	expect(fileUploads.at(-1)).toMatchObject({ profile: "artist", name: "draft.md", replace: false });
+	expect(fileContents.get("artist:draft.md")).toBe("guide body");
+	expect(renderedText(elements.get("#files-list"))).toContain("draft.md");
+	expect(renderedText(elements.get("#files-list"))).toContain("Indexing");
+
+	fileItems.artist.push({ path: "existing.md", status: "ready" });
+	fileContents.set("artist:existing.md", "existing source");
+	confirmResult = false;
+	fileInput.files = [new File(["cancelled replacement"], "existing.md", { type: "text/markdown" })];
+	await fileInput.listeners.change();
+	await Bun.sleep(0);
+	expect(fileUploads.at(-1)).toMatchObject({ name: "existing.md", replace: false });
+	expect(confirmMessages.at(-1)).toContain("already exists");
+	expect(fileUploads.at(-1)).toMatchObject({ name: "existing.md", replace: false });
+	expect(fileContents.get("artist:existing.md")).toBe("existing source");
+	confirmResult = true;
+	fileInput.files = [new File(["replacement source"], "existing.md", { type: "text/markdown" })];
+	await fileInput.listeners.change();
+	await Bun.sleep(0);
+	expect(fileUploads.slice(-2).map((upload) => upload.replace)).toEqual([false, true]);
+	expect(fileContents.get("artist:existing.md")).toBe("replacement source");
+
+	const imageTrash = findByAttribute(elements.get("#files-list"), "data-file-delete");
+	const deletedPath = imageTrash.getAttribute("data-file-delete");
+	imageTrash.focus();
+	await imageTrash.listeners.click();
+	await Bun.sleep(0);
+	expect(fileDeletes.at(-1)).toEqual({ profile: "artist", path: deletedPath });
+	expect(renderedText(elements.get("#files-list"))).not.toContain(deletedPath);
+	expect(document.activeElement).toBe(elements.get("#add-files-button"));
+	fileItems.artist.push({ path: "focus-delete.md", status: "ready" });
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	deferFileDelete = true;
+	const focusDelete = findByAttributeValue(elements.get("#files-list"), "data-file-delete", "focus-delete.md");
+	focusDelete.focus();
+	focusDelete.listeners.click();
+	await Bun.sleep(0);
+	const composer = elements.get("#message-input");
+	composer.focus();
+	deferFileDelete = false;
+	resolveFileDelete();
+	await Bun.sleep(0);
+	await Bun.sleep(0);
+	expect(document.activeElement).toBe(composer);
 	memoryTabs[0].listeners.click();
 	await Bun.sleep(0);
 	const input = elements.get("#message-input");
@@ -563,11 +751,23 @@ test("submission clears the input and formats the pending bubble before the repl
 	expect(renderedText(elements.get("#memory-list"))).not.toContain("stale artist memory");
 	delayedHistoryProfile = "";
 	delayedMemoryProfile = "";
+	delayedFilesProfile = "beta";
+	filesTab.listeners.click();
+	await Bun.sleep(0);
+	expect(typeof resolveDelayedFiles).toBe("function");
+	activeState = { ...activeState, profile: { slug: "artist", name: "Artist" }, model: "model-a", revision: 9, pending_notes: 0 };
+	await windowListeners.focus();
+	expect(fileListRequests.at(-1)).toBe("artist");
+	resolveDelayedFiles({ ok: true, json: async () => ({ items: [{ path: "stale-beta.md", status: "ready" }] }) });
+	await Bun.sleep(0);
+	expect(renderedText(elements.get("#files-list"))).not.toContain("stale-beta.md");
+	expect(elements.get("#profile-name").textContent).toBe("Artist");
+	delayedFilesProfile = "";
 
 	await settingsButton.listeners.click();
 	profileSelect.value = "artist";
 	await profileSelect.listeners.change();
-	activeState = { setup_required: true, profile: { slug: "gamma", name: "Gamma" }, model: "", revision: 9, pending_notes: 0 };
+	activeState = { setup_required: true, profile: { slug: "gamma", name: "Gamma" }, model: "", revision: 10, pending_notes: 0 };
 	await windowListeners.focus();
 	expect(elements.get("#profile-name").textContent).toBe("Gamma");
 	expect(elements.get("#settings-save").disabled).toBe(true);

@@ -99,7 +99,7 @@
 				</div>
 			</section>
 
-			<aside id="memory-panel" class="hidden min-h-0 min-w-0 flex flex-col bg-panel lg:border-l lg:border-line lg:flex" aria-label="Notes and summaries">
+			<aside id="memory-panel" class="hidden min-h-0 min-w-0 flex flex-col bg-panel lg:border-l lg:border-line lg:flex" aria-label="Notes, summaries, and files">
 				<div class="shrink-0 border-b border-line px-5 pb-4 pt-5">
 					<div class="flex items-center justify-between">
 						<div>
@@ -110,16 +110,32 @@
 							<i data-lucide="notebook-pen" class="size-4" aria-hidden="true"></i>
 						</span>
 					</div>
-					<div id="memory-tabs" class="mt-4 flex w-full rounded-lg bg-raised p-1" role="tablist" aria-label="Memory period" aria-orientation="horizontal">
-						<button id="memory-tab-daily" class="memory-tab active hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-xs font-medium text-ink transition" type="button" data-memory-tab="daily" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="true">Daily</button>
-						<button id="memory-tab-weekly" class="memory-tab hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-xs text-muted transition" type="button" data-memory-tab="weekly" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="false">Weekly</button>
-						<button id="memory-tab-monthly" class="memory-tab hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-xs text-muted transition" type="button" data-memory-tab="monthly" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="false">Monthly</button>
+					<div id="memory-tabs" class="mt-4 flex w-full rounded-lg bg-raised p-1" role="tablist" aria-label="Notes, summaries, and files" aria-orientation="horizontal">
+						<button id="memory-tab-daily" class="memory-tab active hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-[11px] font-medium text-ink transition sm:text-xs" type="button" data-memory-tab="daily" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="true">Daily</button>
+						<button id="memory-tab-weekly" class="memory-tab hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-[11px] text-muted transition sm:text-xs" type="button" data-memory-tab="weekly" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="false">Weekly</button>
+						<button id="memory-tab-monthly" class="memory-tab hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-[11px] text-muted transition sm:text-xs" type="button" data-memory-tab="monthly" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="false">Monthly</button>
+						<button id="memory-tab-files" class="memory-tab hs-tab-active:bg-panel hs-tab-active:text-ink flex-1 rounded-md px-2 py-2 text-[11px] text-muted transition sm:text-xs" type="button" data-memory-tab="files" data-hs-tab="#memory-panel-content" aria-controls="memory-panel-content" role="tab" aria-selected="false">Files</button>
 					</div>
 				</div>
 				<div id="memory-panel-content" class="flex min-h-0 flex-1 flex-col" role="tabpanel" aria-labelledby="memory-tab-daily" tabindex="0">
-					<div id="memory-status" class="mx-4 mt-3 hidden text-xs text-muted" role="status" aria-live="polite"></div>
-					<div id="memory-scroll" class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-						<div id="memory-list" class="flex min-w-0 flex-col gap-3"></div>
+					<div id="memory-content" class="flex min-h-0 flex-1 flex-col">
+						<div id="memory-status" class="mx-4 mt-3 hidden text-xs text-muted" role="status" aria-live="polite"></div>
+						<div id="memory-scroll" class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+							<div id="memory-list" class="flex min-w-0 flex-col gap-3"></div>
+						</div>
+					</div>
+					<div id="files-content" class="hidden min-h-0 flex-1 flex-col">
+						<div id="files-status" class="mx-4 mt-3 hidden text-xs text-muted" role="status" aria-live="polite"></div>
+						<div id="files-scroll" class="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+							<div id="files-list" class="flex min-w-0 flex-col gap-2"></div>
+						</div>
+						<div class="shrink-0 border-t border-line px-4 py-3">
+							<button id="add-files-button" class="flex w-full items-center justify-center gap-2 rounded-lg border border-line bg-raised px-3 py-2.5 text-sm font-medium text-ink transition hover:bg-active focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50" type="button">
+								<i data-lucide="plus" class="size-4" aria-hidden="true"></i>
+								<span>Add files</span>
+							</button>
+							<input id="file-input" class="hidden" type="file" accept=".txt,.md,.pdf,text/plain,text/markdown,application/pdf" aria-label="Choose a file to add">
+						</div>
 					</div>
 				</div>
 			</aside>

@@ -59,15 +59,17 @@ type Turn struct {
 
 // Service indexes a profile's reference files and holds temporary topic context.
 type Service struct {
-	opts   Options
-	root   *os.Root
-	ctx    context.Context
-	cancel context.CancelFunc
-	mu     sync.Mutex
-	scanMu sync.Mutex
-	closed bool
-	topic  string
-	active map[string]Attachment
+	opts        Options
+	root        *os.Root
+	ctx         context.Context
+	cancel      context.CancelFunc
+	mu          sync.Mutex
+	scanMu      sync.Mutex
+	closed      bool
+	topic       string
+	active      map[string]Attachment
+	scanCancels map[uint64]context.CancelFunc
+	nextScanID  uint64
 }
 
 // NewService opens a rooted profile files directory and initializes empty session context.
@@ -83,7 +85,33 @@ func NewService(opts Options) (*Service, error) {
 	if opts.Reader == nil {
 		opts.Reader = Read
 	}
-	return &Service{opts: opts, root: root, ctx: ctx, cancel: cancel, active: make(map[string]Attachment)}, nil
+	return &Service{opts: opts, root: root, ctx: ctx, cancel: cancel, active: make(map[string]Attachment), scanCancels: make(map[uint64]context.CancelFunc)}, nil
+}
+
+func (s *Service) registerScan(cancel context.CancelFunc) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextScanID++
+	s.scanCancels[s.nextScanID] = cancel
+	return s.nextScanID
+}
+
+func (s *Service) unregisterScan(id uint64) {
+	s.mu.Lock()
+	delete(s.scanCancels, id)
+	s.mu.Unlock()
+}
+
+func (s *Service) cancelScans() {
+	s.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.scanCancels))
+	for _, cancel := range s.scanCancels {
+		cancels = append(cancels, cancel)
+	}
+	s.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
 }
 
 func openValidatedRoot(path string, inspect func(string) (os.FileInfo, error), open func(string) (*os.Root, error)) (*os.Root, error) {

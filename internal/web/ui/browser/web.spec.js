@@ -57,6 +57,61 @@ test("workspace loads locally and mobile notes remain a separate tab", async ({ 
 	expect(await page.evaluate(() => window.__cspViolations)).toEqual([]);
 });
 
+test("Files tab lists statuses, imports through the browser picker, and deletes a file", async ({ page, isMobile }) => {
+	let files = [
+		{ path: "nested/guide.md", status: "ready" },
+		{ path: "image.png", status: "unsupported" },
+		{ path: "working.txt", status: "indexing" },
+	];
+	let fileListReads = 0;
+	const uploadContentTypes = [];
+	await page.route("**/api/files?*", (route) => {
+		fileListReads++;
+		if (fileListReads >= 3) files = files.map((item) => item.status === "indexing" ? { ...item, status: "ready" } : item);
+		return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: files }) });
+	});
+	await page.route("**/api/files", async (route) => {
+		const request = route.request();
+		if (request.method() === "POST") {
+			uploadContentTypes.push(request.headers()["content-type"]);
+			files.push({ path: "uploaded.md", status: "indexing" });
+			return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ path: "uploaded.md", status: "indexing" }) });
+		}
+		if (request.method() === "DELETE") {
+			const body = request.postDataJSON();
+			files = files.filter((item) => item.path !== body.path);
+			return route.fulfill({ status: 204, body: "" });
+		}
+		return route.continue();
+	});
+	await page.goto("/");
+	if (isMobile) await page.locator("#mobile-memory-tab").click();
+	await page.getByRole("tab", { name: "Files" }).click();
+	await expect(page.locator("#files-list")).toContainText("nested/guide.md");
+	await expect(page.locator("#files-list")).toContainText("Unsupported");
+	await expect(page.locator("#memory-tab-files")).toHaveAttribute("aria-selected", "true");
+
+	const choose = async (name, body) => {
+		const chooserReady = page.waitForEvent("filechooser");
+		await page.locator("#add-files-button").click();
+		const chooser = await chooserReady;
+		await chooser.setFiles({ name, mimeType: "text/markdown", buffer: Buffer.from(body) });
+	};
+	const uploadRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/files" && request.method() === "POST");
+	await choose("uploaded.md", "upload body");
+	const uploadedRequest = await uploadRequest;
+	expect(uploadedRequest.headers()["content-type"]).toContain("multipart/form-data");
+	expect(uploadContentTypes.at(-1)).toContain("multipart/form-data");
+	await expect(page.locator("#files-list")).toContainText("uploaded.md");
+	await expect(page.locator("#files-list")).toContainText("Indexing");
+	await expect(page.locator("#files-list")).toContainText("Indexed");
+
+	const deleteRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/files" && request.method() === "DELETE");
+	await page.locator('[data-file-delete="image.png"]').click();
+	expect((await deleteRequest).postDataJSON()).toEqual({ profile: "artist", path: "image.png" });
+	await expect(page.locator("#files-list")).not.toContainText("image.png");
+});
+
 test("chat, notes, and settings use only local assets under the production CSP", async ({ page, isMobile }) => {
 	const externalRequests = [];
 	const localPaths = [];

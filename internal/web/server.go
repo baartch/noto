@@ -124,6 +124,17 @@ func newHandler(service *Service, origin, expectedHost string, settingsBackend S
 				return
 			}
 			handleMemoryGet(w, r, service)
+		case "/api/files":
+			switch r.Method {
+			case http.MethodGet:
+				handleFilesGet(w, r, service)
+			case http.MethodPost:
+				handleFilesPost(w, r, service)
+			case http.MethodDelete:
+				handleFilesDelete(w, r, service)
+			default:
+				writeMethodError(w, "GET, POST, DELETE")
+			}
 		default:
 			if isAPI {
 				writeAPIError(w, http.StatusNotFound, "not_found", "API route not found")
