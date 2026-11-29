@@ -94,6 +94,7 @@ func (s *Service) ImportFile(parent context.Context, relativePath string, source
 	s.cancelScans()
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	s.cancelScans()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -177,6 +178,7 @@ func (s *Service) DeleteFile(parent context.Context, relativePath string) error 
 	s.cancelScans()
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	s.cancelScans()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

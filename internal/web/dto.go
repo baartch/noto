@@ -57,6 +57,17 @@ type MemoryPageDTO struct {
 	NextOffset *int        `json:"next_offset"`
 }
 
+// ProfileFileDTO is one profile-local file and its indexing state.
+type ProfileFileDTO struct {
+	Path   string `json:"path"`
+	Status string `json:"status"`
+}
+
+// ProfileFilesDTO contains the active profile's visible files.
+type ProfileFilesDTO struct {
+	Items []ProfileFileDTO `json:"items"`
+}
+
 // ReplyDTO contains the plain and sanitized-rendered provider reply.
 type ReplyDTO struct {
 	Content     string `json:"content"`

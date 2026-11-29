@@ -45,12 +45,12 @@
 
 **Interfaces:** Add `GET /api/files?profile=<slug>` returning `{ "items": [{ "path": "...", "status": "ready|indexing|failed|unsupported|unindexed" }] }`; add `POST /api/files` with a multipart `file`, `profile`, and `replace` flag; add `DELETE /api/files` with JSON `profile` and `path`. Return 409 for existing files unless `replace` is true or for a stale profile; retain existing same-origin checks.
 
-- [ ] Write API tests for listing, upload, duplicate conflict, confirmed replacement, deletion, unsupported extension, invalid or oversized body, stale profile, host/origin checks, and unavailable reference service.
-- [ ] Write tests using a blocking fake indexer to show `indexing` immediately after upload, then `ready` or `failed`; verify switching profile and shutdown cannot close a runtime while its indexing operation uses it.
-- [ ] Run `go test ./internal/web`; confirm new tests fail for missing endpoints.
-- [ ] Implement profile-validated operations with runtime read leases; start indexing after a successful import and track queued/running file paths until the scan returns. Ensure scans use service-owned cancellation, never an HTTP request context, and cannot publish status to a different profile.
-- [ ] Map indexing failures to safe visible statuses, enforce upload limits and one-file multipart requests, and return explicit errors without exposing filesystem paths or provider responses.
-- [ ] Run `go test ./internal/web`; expect PASS.
+- [x] Write API tests for listing, upload, duplicate conflict, confirmed replacement, deletion, unsupported extension, invalid or oversized body, stale profile, host/origin checks, and unavailable reference service.
+- [x] Write tests using a blocking fake indexer to show `indexing` immediately after upload, then `ready` or `failed`; verify switching profile and shutdown cannot close a runtime while its indexing operation uses it.
+- [x] Run `go test ./internal/web`; confirm new tests fail for missing endpoints.
+- [x] Implement profile-validated operations with runtime read leases; start indexing after a successful import and track queued/running file paths until the scan returns. Ensure scans use service-owned cancellation, never an HTTP request context, and cannot publish status to a different profile.
+- [x] Map indexing failures to safe visible statuses, enforce upload limits and one-file multipart requests, and return explicit errors without exposing filesystem paths or provider responses.
+- [x] Run `go test ./internal/web`; expect PASS.
 
 ### Task 3: Sidebar and browser behavior
 

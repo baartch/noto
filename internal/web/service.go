@@ -70,6 +70,10 @@ type Service struct {
 	completedIDs     []sendRequestKey
 	serviceCtx       context.Context
 	serviceCancel    context.CancelFunc
+	fileIndexJobs    map[string]*fileIndexJob
+	fileIndexFailure map[string]map[string]struct{}
+	fileIndexPending map[string]map[string]struct{}
+	nextFileIndexID  uint64
 }
 
 // NewService creates an API service with one active profile runtime.
@@ -81,6 +85,8 @@ func NewService(db *store.DB, profile *store.Profile, session ChatSession, model
 			return &runtime
 		}(), revision: 1,
 		requests: make(map[sendRequestKey]*sendRecord), serviceCtx: serviceCtx, serviceCancel: serviceCancel,
+		fileIndexJobs: make(map[string]*fileIndexJob), fileIndexFailure: make(map[string]map[string]struct{}),
+		fileIndexPending: make(map[string]map[string]struct{}),
 	}
 	return s
 }
@@ -179,28 +185,29 @@ func (s *Service) SaveSettings(ctx context.Context, saver SettingsSaver, slug, m
 		return StateDTO{}, err
 	}
 
+	s.pauseFileIndexJobs()
 	s.runtimeMu.Lock()
 	old := s.runtime
 	s.mu.Lock()
 	if s.stopped {
-		s.switching = false
 		s.mu.Unlock()
 		s.runtimeMu.Unlock()
 		prepared.Abort()
+		s.clearSwitching()
 		return StateDTO{}, ErrServiceStopped
 	}
 	if revision != s.revision || old != current {
-		s.switching = false
 		s.mu.Unlock()
 		s.runtimeMu.Unlock()
 		prepared.Abort()
+		s.clearSwitching()
 		return StateDTO{}, ErrSettingsRevisionConflict
 	}
 	if s.sending {
-		s.switching = false
 		s.mu.Unlock()
 		s.runtimeMu.Unlock()
 		prepared.Abort()
+		s.clearSwitching()
 		return StateDTO{}, ErrSettingsBusy
 	}
 	s.mu.Unlock()
@@ -224,6 +231,8 @@ func (s *Service) SaveSettings(ctx context.Context, saver SettingsSaver, slug, m
 	s.mu.Lock()
 	s.revision++
 	s.switching = false
+	pendingFileIndex := s.takeFileIndexPendingLocked()
+	s.fileIndexFailure = make(map[string]map[string]struct{})
 	s.mu.Unlock()
 
 	if old != nil && old.Profile != nil && next.Profile != nil && old.Profile.Slug != next.Profile.Slug {
@@ -234,6 +243,10 @@ func (s *Service) SaveSettings(ctx context.Context, saver SettingsSaver, slug, m
 		cancelRetire()
 	}
 	s.runtimeMu.Unlock()
+	if old != nil && old.Profile != nil && next.Profile != nil && old.Profile.Slug == next.Profile.Slug {
+		s.resumeFileIndexPaths(pendingFileIndex)
+	}
+	// Pending paths for another profile are picked up by its next session startup scan.
 	return s.State(), nil
 }
 
@@ -259,17 +272,25 @@ func (a modelSettingsSaverAdapter) Prepare(ctx context.Context, current ProfileR
 func (s *Service) clearSwitching() {
 	s.mu.Lock()
 	s.switching = false
+	stopped := s.stopped
+	recoveryRequired := s.recoveryRequired
+	pending := s.takeFileIndexPendingLocked()
 	s.mu.Unlock()
+	if !stopped && !recoveryRequired {
+		s.resumeFileIndexPaths(pending)
+	}
 }
 
 func (s *Service) markRecoveryRequired() {
 	s.mu.Lock()
 	s.recoveryRequired = true
 	s.mu.Unlock()
+	s.cancelFileIndexJobs()
 }
 
 // CloseRuntime drains and closes the current profile resources after HTTP shutdown.
 func (s *Service) CloseRuntime(ctx context.Context) error {
+	s.cancelFileIndexJobs()
 	s.runtimeMu.Lock()
 	defer s.runtimeMu.Unlock()
 	if s.runtime == nil {
