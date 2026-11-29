@@ -41,7 +41,7 @@ type webFileManager struct {
 	started       chan struct{}
 	released      chan struct{}
 	completed     chan struct{}
-	cancelled     chan struct{}
+	canceled      chan struct{}
 	cancelReady   chan struct{}
 	releaseOnce   sync.Once
 	cancelOnce    sync.Once
@@ -59,7 +59,7 @@ func newWebFileManager(block bool, statusAfter string) *webFileManager {
 	m := &webFileManager{
 		files: make(map[string]webFileItem), contents: make(map[string][]byte),
 		started: make(chan struct{}, 16), released: make(chan struct{}),
-		completed: make(chan struct{}, 16), cancelled: make(chan struct{}, 16), cancelReady: make(chan struct{}), statusAfter: statusAfter,
+		completed: make(chan struct{}, 16), canceled: make(chan struct{}, 16), cancelReady: make(chan struct{}), statusAfter: statusAfter,
 	}
 	if !block {
 		m.releaseScan()
@@ -149,7 +149,7 @@ func (m *webFileManager) ScanFiles(ctx context.Context) ([]reference.Diagnostic,
 	}
 	select {
 	case <-ctx.Done():
-		m.cancelled <- struct{}{}
+		m.canceled <- struct{}{}
 		<-m.cancelReady
 		m.completed <- struct{}{}
 		return nil, ctx.Err()
@@ -229,7 +229,7 @@ func multipartFileRequest(t *testing.T, h http.Handler, path, profile, name, con
 		t.Fatal(err)
 	}
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, path, &body)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, &body)
 	request.Host = "127.0.0.1:8080"
 	request.Header.Set("Origin", testOrigin)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
@@ -337,7 +337,7 @@ func TestFileAPIReschedulesScanCanceledByConcurrentMutation(t *testing.T) {
 	if response.Code != http.StatusAccepted {
 		t.Fatalf("POST /api/files status = %d: %s", response.Code, response.Body.String())
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case <-manager.completed:
 		case <-time.After(500 * time.Millisecond):
@@ -371,7 +371,7 @@ func TestFileIndexRescansImportsThatArriveAsCurrentScanFinishes(t *testing.T) {
 		t.Fatalf("second upload status = %d: %s", response.Code, response.Body.String())
 	}
 	releaseReturn()
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case <-manager.completed:
 		case <-time.After(2 * time.Second):
@@ -540,7 +540,7 @@ func TestFileAPIUnavailableAndRejectsMultipleFiles(t *testing.T) {
 
 func multipartRequest(h http.Handler, path string, body io.Reader, contentType, origin, host string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodPost, path, body)
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodPost, path, body)
 	request.Host = host
 	request.Header.Set("Content-Type", contentType)
 	if origin != "" {
@@ -552,7 +552,7 @@ func multipartRequest(h http.Handler, path string, body io.Reader, contentType, 
 
 func deleteJSONRequest(h http.Handler, path, body, origin string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
-	request := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(body))
+	request := httptest.NewRequestWithContext(context.Background(), http.MethodDelete, path, strings.NewReader(body))
 	request.Host = "127.0.0.1:8080"
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", origin)
@@ -586,7 +586,7 @@ func TestFileIndexKeepsRuntimeLeaseDuringShutdownAndProfileSwitch(t *testing.T) 
 				}()
 			}
 			select {
-			case <-manager.cancelled:
+			case <-manager.canceled:
 			case <-time.After(2 * time.Second):
 				t.Fatal("runtime lifecycle did not cancel the indexing scan")
 			}
@@ -643,7 +643,7 @@ func TestProfileSwitchDoesNotStartAFileJobAfterPausingOldRuntime(t *testing.T) {
 	<-backend.saveStarted
 	close(backend.releaseSave)
 	select {
-	case <-manager.cancelled:
+	case <-manager.canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("settings transition did not cancel the active scan")
 	}
@@ -681,7 +681,7 @@ func TestFailedSettingsCommitResumesCanceledFileIndexJob(t *testing.T) {
 		switchDone <- err
 	}()
 	select {
-	case <-manager.cancelled:
+	case <-manager.canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("settings save did not cancel the active index job")
 	}
@@ -721,7 +721,7 @@ func TestSameProfileSettingsSaveResumesCanceledFileIndexJob(t *testing.T) {
 		switchDone <- err
 	}()
 	select {
-	case <-manager.cancelled:
+	case <-manager.canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("same-profile settings save did not pause indexing")
 	}
@@ -760,7 +760,7 @@ func TestRecoveryRequiredSettingsFailureDoesNotRestartFileIndexing(t *testing.T)
 		switchDone <- err
 	}()
 	select {
-	case <-manager.cancelled:
+	case <-manager.canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("settings recovery failure did not pause the index job")
 	}
@@ -793,7 +793,7 @@ func TestRecoveryRequiredDuringPrepareCancelsActiveFileIndexing(t *testing.T) {
 		t.Fatalf("SaveSettings() error = %v, want recovery required", err)
 	}
 	select {
-	case <-manager.cancelled:
+	case <-manager.canceled:
 	case <-time.After(2 * time.Second):
 		t.Fatal("recovery-required Prepare failure left the index worker running")
 	}

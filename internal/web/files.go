@@ -18,7 +18,9 @@ import (
 const maxFileRequestBytes = reference.MaxFileBytes + 64*1024
 
 var (
-	ErrFilesUnavailable     = errors.New("web: profile files unavailable")
+	// ErrFilesUnavailable indicates the active runtime cannot manage profile files.
+	ErrFilesUnavailable = errors.New("web: profile files unavailable")
+	// ErrFilesProfileConflict indicates the request used a profile other than the active one.
 	ErrFilesProfileConflict = errors.New("web: profile files request is stale")
 )
 
@@ -33,6 +35,7 @@ type referenceFilesSession interface {
 	ReferenceFiles() chat.ReferenceFileManager
 }
 
+// ProfileFiles lists the requested active profile's files and indexing status.
 func (s *Service) ProfileFiles(ctx context.Context, profileSlug string) (ProfileFilesDTO, error) {
 	s.runtimeMu.RLock()
 	defer s.runtimeMu.RUnlock()
@@ -79,6 +82,7 @@ func (s *Service) ImportProfileFile(ctx context.Context, profileSlug, filePath s
 	return ProfileFileDTO{Path: filePath, Status: "indexing"}, nil
 }
 
+// DeleteProfileFile removes one source file from the requested active profile.
 func (s *Service) DeleteProfileFile(ctx context.Context, profileSlug, filePath string) error {
 	s.runtimeMu.RLock()
 	defer s.runtimeMu.RUnlock()
@@ -165,16 +169,17 @@ func (s *Service) startFileIndexing(profileSlug, filePath string, manager chat.R
 				continue
 			}
 			delete(s.fileIndexJobs, profileSlug)
-			if scanErr == nil {
+			switch {
+			case scanErr == nil:
 				delete(s.fileIndexFailure, profileSlug)
-			} else if !errors.Is(scanErr, context.Canceled) {
+			case !errors.Is(scanErr, context.Canceled):
 				if s.fileIndexFailure[profileSlug] == nil {
 					s.fileIndexFailure[profileSlug] = make(map[string]struct{})
 				}
 				for path := range job.paths {
 					s.fileIndexFailure[profileSlug][path] = struct{}{}
 				}
-			} else {
+			default:
 				for path := range job.paths {
 					delete(s.fileIndexFailure[profileSlug], path)
 				}
@@ -368,7 +373,7 @@ func handleFilesPost(w http.ResponseWriter, r *http.Request, service *Service) {
 		writeAPIError(w, http.StatusBadRequest, "invalid_file_upload", "uploaded file could not be read")
 		return
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	result, err := service.ImportProfileFile(r.Context(), profileValues[0], name, file, replace)
 	if err != nil {
 		if r.Context().Err() != nil {

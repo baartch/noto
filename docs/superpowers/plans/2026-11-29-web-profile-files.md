@@ -69,5 +69,5 @@
 
 **Files:** All changed files.
 
-- [ ] Run `make fmt lint test`; expect all commands to succeed.
-- [ ] Review `git diff` and confirm generated assets are included and no unrelated changes or dependencies were introduced.
+- [x] Run `make fmt lint test`; expect all commands to succeed.
+- [x] Review `git diff` and confirm generated assets are included and no unrelated changes or dependencies were introduced.
