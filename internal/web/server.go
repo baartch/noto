@@ -135,6 +135,12 @@ func newHandler(service *Service, origin, expectedHost string, settingsBackend S
 			default:
 				writeMethodError(w, "GET, POST, DELETE")
 			}
+		case "/api/files/retry":
+			if r.Method != http.MethodPost {
+				writeMethodError(w, "POST")
+				return
+			}
+			handleFileRetry(w, r, service)
 		default:
 			if isAPI {
 				writeAPIError(w, http.StatusNotFound, "not_found", "API route not found")

@@ -62,13 +62,23 @@ test("Files tab lists statuses, imports through the browser picker, and deletes 
 		{ path: "nested/guide.md", status: "ready" },
 		{ path: "image.png", status: "unsupported" },
 		{ path: "working.txt", status: "indexing" },
+		{ path: "broken.pdf", status: "failed" },
 	];
 	let fileListReads = 0;
 	const uploadContentTypes = [];
+	const retryRequests = [];
 	await page.route("**/api/files?*", (route) => {
 		fileListReads++;
+		const responseFiles = files.map((item) => ({ ...item }));
 		if (fileListReads >= 3) files = files.map((item) => item.status === "indexing" ? { ...item, status: "ready" } : item);
-		return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: files }) });
+		return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ items: responseFiles }) });
+	});
+	await page.route("**/api/files/retry", async (route) => {
+		const body = route.request().postDataJSON();
+		retryRequests.push(body);
+		const item = files.find((file) => file.path === body.path);
+		if (item?.status === "failed") item.status = "indexing";
+		return route.fulfill({ status: 202, contentType: "application/json", body: JSON.stringify({ path: body.path, status: "indexing" }) });
 	});
 	await page.route("**/api/files", async (route) => {
 		const request = route.request();
@@ -90,6 +100,13 @@ test("Files tab lists statuses, imports through the browser picker, and deletes 
 	await expect(page.locator("#files-list")).toContainText("nested/guide.md");
 	await expect(page.locator("#files-list")).toContainText("Unsupported");
 	await expect(page.locator("#memory-tab-files")).toHaveAttribute("aria-selected", "true");
+	const retryRequest = page.waitForRequest((request) => new URL(request.url()).pathname === "/api/files/retry" && request.method() === "POST");
+	await page.locator('[data-file-retry="broken.pdf"]').click();
+	expect((await retryRequest).postDataJSON()).toEqual({ profile: "artist", path: "broken.pdf" });
+	expect(retryRequests).toEqual([{ profile: "artist", path: "broken.pdf" }]);
+	const brokenFile = page.locator("#files-list article").filter({ hasText: "broken.pdf" });
+	await expect(brokenFile).toContainText("Indexing");
+	await expect(brokenFile).toContainText("Indexed");
 
 	const choose = async (name, body) => {
 		const chooserReady = page.waitForEvent("filechooser");

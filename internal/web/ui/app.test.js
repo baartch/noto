@@ -152,6 +152,7 @@ test("submission clears the input and formats the pending bubble before the repl
 	const fileListRequests = [];
 	const fileUploads = [];
 	const fileDeletes = [];
+	const fileRetries = [];
 	let finishFileIndexing = false;
 	let deferFileDelete = false;
 	let resolveFileDelete;
@@ -210,6 +211,13 @@ test("submission clears the input and formats the pending bubble before the repl
 				finishFileIndexing = false;
 			}
 			return { ok: true, json: async () => ({ items: (fileItems[profile] || []).map((item) => ({ ...item })) }) };
+		}
+		if (url === "/api/files/retry" && options.method === "POST") {
+			const request = JSON.parse(options.body);
+			fileRetries.push(request);
+			const item = fileItems[request.profile]?.find((file) => file.path === request.path);
+			if (item) item.status = "indexing";
+			return { ok: true, status: 202, json: async () => ({ path: request.path, status: "indexing" }) };
 		}
 		if (url === "/api/files" && options.method === "POST") {
 			const form = options.body;
@@ -332,6 +340,23 @@ test("submission clears the input and formats the pending bubble before the repl
 	expect(renderedFiles).toContain("Indexing");
 	expect(renderedFiles).toContain("Indexing failed");
 	expect(renderedText(elements.get("#files-status"))).not.toContain("Could not");
+	expect(findByAttributeValue(elements.get("#files-list"), "data-file-retry", "broken.pdf")).not.toBeNull();
+	expect(findByAttributeValue(elements.get("#files-list"), "data-file-retry", "nested/guide.md")).toBeNull();
+	const brokenRetry = findByAttributeValue(elements.get("#files-list"), "data-file-retry", "broken.pdf");
+	Object.defineProperty(brokenRetry, "disabled", {
+		configurable: true,
+		get() { return this.retryDisabled || false; },
+		set(value) {
+			this.retryDisabled = value;
+			if (value && document.activeElement === this) document.activeElement = null;
+		},
+	});
+	brokenRetry.focus();
+	await brokenRetry.listeners.click();
+	await Bun.sleep(0);
+	expect(fileRetries.at(-1)).toEqual({ profile: "artist", path: "broken.pdf" });
+	expect(fileItems.artist.find((item) => item.path === "broken.pdf").status).toBe("indexing");
+	expect(document.activeElement?.getAttribute("data-file-delete")).toBe("broken.pdf");
 	expect(filePollTimeoutMs).toBe(1000);
 	expect(typeof filePollCallback).toBe("function");
 	finishFileIndexing = true;

@@ -22,6 +22,10 @@ var (
 	ErrFilesUnavailable = errors.New("web: profile files unavailable")
 	// ErrFilesProfileConflict indicates the request used a profile other than the active one.
 	ErrFilesProfileConflict = errors.New("web: profile files request is stale")
+	// ErrFileNotFound indicates a retry referenced a file outside the active profile.
+	ErrFileNotFound = errors.New("web: profile file not found")
+	// ErrFileNotFailed indicates a retry referenced a file that is not currently failed.
+	ErrFileNotFailed = errors.New("web: profile file is not failed")
 )
 
 type fileIndexJob struct {
@@ -78,7 +82,56 @@ func (s *Service) ImportProfileFile(ctx context.Context, profileSlug, filePath s
 	if err := manager.ImportFile(ctx, filePath, source, replace); err != nil {
 		return ProfileFileDTO{}, err
 	}
-	keepLease = s.startFileIndexing(profileSlug, filePath, manager)
+	keepLease, err = s.startFileIndexing(profileSlug, filePath, manager)
+	if err != nil {
+		return ProfileFileDTO{}, err
+	}
+	return ProfileFileDTO{Path: filePath, Status: "indexing"}, nil
+}
+
+// RetryProfileFileIndexing starts a new indexing scan for an existing failed file.
+func (s *Service) RetryProfileFileIndexing(ctx context.Context, profileSlug, filePath string) (ProfileFileDTO, error) {
+	s.runtimeMu.RLock()
+	keepLease := false
+	defer func() {
+		if !keepLease {
+			s.runtimeMu.RUnlock()
+		}
+	}()
+	manager, err := s.profileFileManager(profileSlug)
+	if err != nil {
+		return ProfileFileDTO{}, err
+	}
+	s.fileOpsMu.Lock()
+	defer s.fileOpsMu.Unlock()
+	items, err := manager.ListFiles(ctx)
+	if err != nil {
+		return ProfileFileDTO{}, err
+	}
+	indexing, failed := s.fileIndexStatuses(profileSlug)
+	found := false
+	failedFile := false
+	for _, item := range items {
+		if item.Path != filePath {
+			continue
+		}
+		found = true
+		failedFile = item.Status == "failed"
+		break
+	}
+	if !found {
+		return ProfileFileDTO{}, ErrFileNotFound
+	}
+	if _, ok := failed[filePath]; ok {
+		failedFile = true
+	}
+	if _, ok := indexing[filePath]; ok || !failedFile {
+		return ProfileFileDTO{}, ErrFileNotFailed
+	}
+	keepLease, err = s.startFileIndexing(profileSlug, filePath, manager)
+	if err != nil {
+		return ProfileFileDTO{}, err
+	}
 	return ProfileFileDTO{Path: filePath, Status: "indexing"}, nil
 }
 
@@ -90,6 +143,8 @@ func (s *Service) DeleteProfileFile(ctx context.Context, profileSlug, filePath s
 	if err != nil {
 		return err
 	}
+	s.fileOpsMu.Lock()
+	defer s.fileOpsMu.Unlock()
 	if err := manager.DeleteFile(ctx, filePath); err != nil {
 		return err
 	}
@@ -118,11 +173,18 @@ func (s *Service) profileFileManager(profileSlug string) (chat.ReferenceFileMana
 	return session.ReferenceFiles(), nil
 }
 
-func (s *Service) startFileIndexing(profileSlug, filePath string, manager chat.ReferenceFileManager) bool {
+func (s *Service) startFileIndexing(profileSlug, filePath string, manager chat.ReferenceFileManager) (bool, error) {
 	s.mu.Lock()
 	if s.stopped || s.recoveryRequired {
+		stopped, recoveryRequired := s.stopped, s.recoveryRequired
 		s.mu.Unlock()
-		return false
+		if stopped {
+			return false, ErrServiceStopped
+		}
+		if recoveryRequired {
+			return false, ErrSettingsRecoveryRequired
+		}
+		return false, ErrFilesUnavailable
 	}
 	if s.switching {
 		if s.fileIndexPending[profileSlug] == nil {
@@ -131,14 +193,14 @@ func (s *Service) startFileIndexing(profileSlug, filePath string, manager chat.R
 		s.fileIndexPending[profileSlug][filePath] = struct{}{}
 		delete(s.fileIndexFailure[profileSlug], filePath)
 		s.mu.Unlock()
-		return false
+		return false, nil
 	}
 	if job := s.fileIndexJobs[profileSlug]; job != nil {
 		job.paths[filePath] = struct{}{}
 		job.generation++
 		delete(s.fileIndexFailure[profileSlug], filePath)
 		s.mu.Unlock()
-		return false
+		return false, nil
 	}
 	ctx, cancel := context.WithCancel(s.serviceCtx)
 	s.nextFileIndexID++
@@ -190,7 +252,7 @@ func (s *Service) startFileIndexing(profileSlug, filePath string, manager chat.R
 		cancel()
 		s.runtimeMu.RUnlock()
 	}()
-	return true
+	return true, nil
 }
 
 func (s *Service) fileIndexStatuses(profileSlug string) (map[string]struct{}, map[string]struct{}) {
@@ -285,7 +347,11 @@ func (s *Service) resumeFileIndexPaths(pending map[string]map[string]struct{}) {
 	}
 	started := false
 	for path := range paths {
-		started = s.startFileIndexing(runtime.Profile.Slug, path, manager) || started
+		leaseHeld, err := s.startFileIndexing(runtime.Profile.Slug, path, manager)
+		started = leaseHeld || started
+		if err != nil {
+			continue
+		}
 	}
 	if !started {
 		s.runtimeMu.RUnlock()
@@ -385,6 +451,47 @@ func handleFilesPost(w http.ResponseWriter, r *http.Request, service *Service) {
 	writeJSON(w, http.StatusAccepted, result)
 }
 
+func handleFileRetry(w http.ResponseWriter, r *http.Request, service *Service) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		writeAPIError(w, http.StatusUnsupportedMediaType, "json_required", "request content type must be application/json")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	var body struct {
+		Profile string `json:"profile"`
+		Path    string `json:"path"`
+	}
+	if err := decoder.Decode(&body); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "body_too_large", "file request exceeds 64 KiB")
+		} else {
+			writeAPIError(w, http.StatusBadRequest, "invalid_json", "file request is invalid")
+		}
+		return
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		writeAPIError(w, http.StatusBadRequest, "invalid_json", "file request must contain one JSON object")
+		return
+	}
+	if strings.TrimSpace(body.Profile) == "" || strings.TrimSpace(body.Path) == "" {
+		writeAPIError(w, http.StatusBadRequest, "invalid_file_request", "profile and path are required")
+		return
+	}
+	result, err := service.RetryProfileFileIndexing(r.Context(), body.Profile, body.Path)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		writeFilesAPIError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, result)
+}
+
 func handleFilesDelete(w http.ResponseWriter, r *http.Request, service *Service) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != "application/json" {
@@ -428,6 +535,10 @@ func writeFilesAPIError(w http.ResponseWriter, err error) {
 		writeAPIError(w, http.StatusServiceUnavailable, "files_unavailable", "profile files are unavailable")
 	case errors.Is(err, ErrFilesProfileConflict):
 		writeAPIError(w, http.StatusConflict, "profile_conflict", "active profile changed; refresh files")
+	case errors.Is(err, ErrFileNotFound):
+		writeAPIError(w, http.StatusNotFound, "file_not_found", "file was not found in the active profile")
+	case errors.Is(err, ErrFileNotFailed):
+		writeAPIError(w, http.StatusConflict, "file_not_failed", "file is not currently failed")
 	case errors.Is(err, ErrSettingsRecoveryRequired):
 		writeAPIError(w, http.StatusServiceUnavailable, "settings_recovery_required", "settings require recovery; file operations are unavailable")
 	case errors.Is(err, reference.ErrFileExists):

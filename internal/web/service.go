@@ -61,6 +61,7 @@ type Service struct {
 	runtime          *ProfileRuntime
 	revision         uint64
 	mu               sync.Mutex
+	fileOpsMu        sync.Mutex
 	sending          bool
 	switching        bool
 	recoveryRequired bool
