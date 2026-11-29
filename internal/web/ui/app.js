@@ -8,9 +8,11 @@ import {
 	MessagesSquare,
 	NotebookPen,
 	Pencil,
+	Plus,
 	Send,
 	Settings,
 	Sparkles,
+	Trash2,
 	UserRound,
 	X,
 	createIcons,
@@ -21,7 +23,7 @@ import HSTabs from "preline/plugins/tabs-non-auto";
 import { copyRichTextToClipboard, createPendingUserMessage, loadSendAttempt, mergeOlderMessages, pollUntil, saveSendAttempt, scrollToBottom, sendWithAttempt, sortMemoryOldestFirst } from "./state.js";
 import { createVoiceController, filterAvailableVoiceModels, LOCAL_VOICE_MODEL_ID, voiceReady } from "./voice.js";
 
-const icons = { Bot, ChevronDown, Copy, Info, LoaderCircle, Mic, MessagesSquare, NotebookPen, Pencil, Send, Settings, Sparkles, UserRound, X };
+const icons = { Bot, ChevronDown, Copy, Info, LoaderCircle, Mic, MessagesSquare, NotebookPen, Pencil, Plus, Send, Settings, Sparkles, Trash2, UserRound, X };
 const $ = (selector) => document.querySelector(selector);
 const ui = {
 	profile: $("#profile-name"),
@@ -80,6 +82,8 @@ const ui = {
 	chatPanel: $("#chat-panel"),
 	memoryPanel: $("#memory-panel"),
 	memoryPanelContent: $("#memory-panel-content"),
+	memoryContent: $("#memory-content"),
+	filesContent: $("#files-content"),
 	messageScroll: $("#message-scroll"),
 	messageList: $("#message-list"),
 	messageForm: $("#message-form"),
@@ -105,6 +109,10 @@ const ui = {
 	memoryList: $("#memory-list"),
 	memoryStatus: $("#memory-status"),
 	memoryScroll: $("#memory-scroll"),
+	filesStatus: $("#files-status"),
+	filesList: $("#files-list"),
+	addFilesButton: $("#add-files-button"),
+	fileInput: $("#file-input"),
 	chatTab: $("#mobile-chat-tab"),
 	mobileMemoryTab: $("#mobile-memory-tab"),
 };
@@ -124,11 +132,20 @@ const state = {
 	loadingOlder: false,
 	messageRequestID: 0,
 	memoryTab: "daily",
+	rightTab: "daily",
 	memoryOffset: 0,
 	memoryNextOffset: null,
 	memoryItems: [],
 	memoryRequest: null,
 	memoryPoll: null,
+	fileItems: [],
+	fileItemsRendered: false,
+	fileRequest: null,
+	fileRequestID: 0,
+	filePoll: null,
+	fileUploadRequest: null,
+	fileUploadInProgress: false,
+	fileDeletePath: "",
 	statePoll: null,
 	sendAttempt: null,
 	mobileView: "chat",
@@ -307,6 +324,7 @@ function renderState(serverState) {
 	ui.model.title = state.model;
 	updateSetupBanner();
 	updateSendControls();
+	updateFileControls();
 }
 
 function updateSetupBanner() {
@@ -1096,7 +1114,7 @@ async function reloadSettings() {
 		if (previousProfileSlug && previousProfileSlug !== serverState.profile?.slug) {
 			await loadMessages();
 			if (serverState.pending_notes > 0) void pollMemoryExtraction();
-			else await loadMemory(state.memoryTab);
+			else await loadSelectedRightPanel();
 		}
 		const settings = await api("/api/settings");
 		if (!state.settingsOpen || requestID !== state.settingsOpenRequestID) return;
@@ -1191,26 +1209,15 @@ async function saveSettings(event) {
 		});
 		const profileChanged = savedState.profile?.slug !== state.profileSlug;
 		if (profileChanged) {
-			state.memoryRequest?.abort();
-			state.memoryPoll?.abort();
-			state.statePoll?.abort();
-			state.messages = [];
-			state.pendingUserMessage = null;
-			state.nextCursor = null;
-			state.loadingOlder = false;
-			state.memoryItems = [];
-			state.memoryOffset = 0;
-			state.memoryNextOffset = null;
+			clearProfileScopedData();
 			state.sendAttempt = null;
 			saveSendAttempt(attemptStorage, null);
-			renderMessages();
-			renderMemory();
 		}
 		renderState(savedState);
 		closeSettings();
 		await loadMessages();
 		if (savedState.pending_notes > 0) void pollMemoryExtraction();
-		else await loadMemory(state.memoryTab);
+		else await loadSelectedRightPanel();
 	} catch (error) {
 		showStatus(ui.settingsStatus, error.message || "Settings could not be saved.", "error");
 		if (error.code === "settings_recovery_required") {
@@ -1471,14 +1478,215 @@ function loadOlderMemory() {
 
 function updateMemoryTabs() {
 	for (const button of document.querySelectorAll("[data-memory-tab]")) {
-		const selected = button.dataset.memoryTab === state.memoryTab;
+		const selected = button.dataset.memoryTab === state.rightTab;
 		button.classList.toggle("active", selected);
 		button.setAttribute("aria-selected", String(selected));
 		button.classList.toggle("bg-active", selected);
 		button.classList.toggle("text-ink", selected);
 		button.classList.toggle("text-muted", !selected);
 	}
-	ui.memoryPanelContent.setAttribute("aria-labelledby", `memory-tab-${state.memoryTab}`);
+	ui.memoryPanelContent.setAttribute("aria-labelledby", `memory-tab-${state.rightTab}`);
+	ui.memoryContent.classList.toggle("hidden", state.rightTab === "files");
+	ui.filesContent.classList.toggle("hidden", state.rightTab !== "files");
+}
+
+function renderFiles() {
+	const focusedPath = document.activeElement?.getAttribute?.("data-file-delete") || "";
+	ui.filesList.replaceChildren();
+	if (state.fileItems.length === 0) {
+		const empty = document.createElement("p");
+		empty.className = "rounded-xl border border-line bg-raised p-4 text-sm text-muted";
+		empty.textContent = "No files yet. Add files to begin.";
+		ui.filesList.append(empty);
+		state.fileItemsRendered = true;
+		if (focusedPath) ui.addFilesButton.focus();
+		updateFileControls();
+		return;
+	}
+	for (const item of state.fileItems) {
+		const row = document.createElement("article");
+		row.className = "flex min-w-0 items-center justify-between gap-3 rounded-lg border border-line bg-raised px-3 py-2.5";
+		const details = document.createElement("div");
+		details.className = "flex min-w-0 flex-1 flex-col gap-1";
+		const name = document.createElement("span");
+		name.className = "truncate text-sm font-medium text-ink";
+		name.textContent = item.path;
+		name.title = item.path;
+		const status = document.createElement("span");
+		status.className = "flex items-center gap-1.5 text-xs text-muted";
+		const itemStatus = item.status === "pending" ? "indexing" : item.status;
+		status.textContent = itemStatus === "ready" ? "Indexed"
+			: itemStatus === "indexing" ? "Indexing…"
+				: itemStatus === "failed" ? "Indexing failed"
+					: itemStatus === "unsupported" ? "Unsupported"
+						: "Not indexed";
+		if (itemStatus === "indexing") {
+			const spinner = document.createElement("i");
+			spinner.setAttribute("data-lucide", "loader-circle");
+			spinner.setAttribute("aria-hidden", "true");
+			spinner.className = "size-3 animate-spin";
+			status.append(spinner);
+		}
+		if (itemStatus === "failed") status.classList.add("text-danger");
+		details.append(name, status);
+		const remove = document.createElement("button");
+		remove.type = "button";
+		remove.className = "grid size-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-danger/10 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus disabled:cursor-not-allowed disabled:opacity-50";
+		remove.setAttribute("data-file-delete", item.path);
+		remove.setAttribute("aria-label", `Remove ${item.path}`);
+		remove.title = `Remove ${item.path}`;
+		remove.disabled = state.recoveryRequired;
+		const trash = document.createElement("i");
+		trash.setAttribute("data-lucide", "trash-2");
+		trash.setAttribute("aria-hidden", "true");
+		trash.className = "size-4";
+		remove.append(trash);
+		remove.addEventListener("click", () => void deleteProfileFile(item.path));
+		row.append(details, remove);
+		ui.filesList.append(row);
+	}
+	state.fileItemsRendered = true;
+	createIcons({ icons });
+	updateFileControls();
+	if (focusedPath) (findFileDeleteButton(focusedPath) || ui.addFilesButton).focus();
+}
+
+function findFileDeleteButton(filePath) {
+	const pending = [ui.filesList];
+	while (pending.length > 0) {
+		const element = pending.pop();
+		if (element?.getAttribute?.("data-file-delete") === filePath) return element;
+		pending.push(...(element?.children || []));
+	}
+	return null;
+}
+
+function sameFileItems(left, right) {
+	return left.length === right.length && left.every((item, index) => item.path === right[index]?.path && item.status === right[index]?.status);
+}
+
+function updateFileControls() {
+	const disabled = !state.profileSlug || state.recoveryRequired || state.fileUploadInProgress;
+	ui.addFilesButton.disabled = disabled;
+	ui.fileInput.disabled = disabled;
+}
+
+function stopFilePolling() {
+	if (state.filePoll !== null) window.clearTimeout(state.filePoll);
+	state.filePoll = null;
+}
+
+function scheduleFilePolling() {
+	stopFilePolling();
+	const indexing = state.fileItems.some((item) => item.status === "indexing" || item.status === "pending");
+	if (!indexing || state.rightTab !== "files" || document.visibilityState !== "visible") return;
+	state.filePoll = window.setTimeout(() => {
+		state.filePoll = null;
+		if (state.rightTab === "files") void loadFiles({ quiet: true });
+	}, 1000);
+}
+
+async function loadFiles({ quiet = false } = {}) {
+	stopFilePolling();
+	state.fileRequest?.abort();
+	const profileSlug = state.profileSlug;
+	const requestID = ++state.fileRequestID;
+	if (!profileSlug) {
+		state.fileItems = [];
+		renderFiles();
+		showStatus(ui.filesStatus, "Choose a profile to view files.");
+		return;
+	}
+	const controller = new AbortController();
+	state.fileRequest = controller;
+	if (!quiet) showStatus(ui.filesStatus, "Loading files…");
+	try {
+		const query = new URLSearchParams({ profile: profileSlug });
+		const page = await api(`/api/files?${query}`, { signal: controller.signal });
+		if (controller.signal.aborted || state.fileRequest !== controller || requestID !== state.fileRequestID || profileSlug !== state.profileSlug) return;
+		const items = Array.isArray(page.items) ? page.items : [];
+		const changed = !state.fileItemsRendered || !sameFileItems(state.fileItems, items);
+		state.fileItems = items;
+		if (changed) renderFiles();
+		showStatus(ui.filesStatus, "");
+		scheduleFilePolling();
+	} catch (error) {
+		if (error.name !== "AbortError" && state.fileRequest === controller && profileSlug === state.profileSlug) {
+			showStatus(ui.filesStatus, `Could not load files: ${error.message}`, "error", { label: "Refresh files", run: () => void loadFiles() });
+		}
+	} finally {
+		if (state.fileRequest === controller) state.fileRequest = null;
+	}
+}
+
+async function uploadProfileFile(file, profileSlug, replace, controller) {
+	if (controller.signal.aborted || profileSlug !== state.profileSlug) return;
+	const form = new FormData();
+	form.append("profile", profileSlug);
+	form.append("file", file, file.name);
+	if (replace) form.append("replace", "true");
+	showStatus(ui.filesStatus, `Adding ${file.name}…`);
+	try {
+		await api("/api/files", { method: "POST", body: form, signal: controller.signal });
+		if (controller.signal.aborted || profileSlug !== state.profileSlug) return;
+		await loadFiles({ quiet: true });
+	} catch (error) {
+		if (error.name === "AbortError" || profileSlug !== state.profileSlug) return;
+		if (error.status === 409 && error.code === "file_exists" && !replace) {
+			if (window.confirm(`${file.name} already exists. Replace it?`)) {
+				await uploadProfileFile(file, profileSlug, true, controller);
+			} else {
+				await loadFiles({ quiet: true });
+				showStatus(ui.filesStatus, `Kept the existing ${file.name}.`);
+			}
+			return;
+		}
+		showStatus(ui.filesStatus, `Could not add file: ${error.message}`, "error");
+	}
+}
+
+async function handleFileSelection() {
+	const file = ui.fileInput.files?.[0];
+	ui.fileInput.value = "";
+	if (!file || !state.profileSlug) return;
+	const profileSlug = state.profileSlug;
+	const controller = new AbortController();
+	state.fileUploadRequest = controller;
+	state.fileUploadInProgress = true;
+	updateFileControls();
+	try {
+		await uploadProfileFile(file, profileSlug, false, controller);
+	} finally {
+		if (state.fileUploadRequest === controller) {
+			state.fileUploadRequest = null;
+			state.fileUploadInProgress = false;
+			updateFileControls();
+		}
+	}
+}
+
+async function deleteProfileFile(filePath) {
+	const profileSlug = state.profileSlug;
+	if (!profileSlug || state.fileDeletePath) return;
+	state.fileDeletePath = filePath;
+	try {
+		await api("/api/files", {
+			method: "DELETE",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ profile: profileSlug, path: filePath }),
+		});
+		if (profileSlug === state.profileSlug) await loadFiles({ quiet: true });
+	} catch (error) {
+		if (error.name !== "AbortError" && profileSlug === state.profileSlug) showStatus(ui.filesStatus, `Could not remove file: ${error.message}`, "error");
+	} finally {
+		if (profileSlug === state.profileSlug) {
+			state.fileDeletePath = "";
+		}
+	}
+}
+
+function loadSelectedRightPanel() {
+	return state.rightTab === "files" ? loadFiles({ quiet: true }) : loadMemory(state.memoryTab);
 }
 
 async function refreshState() {
@@ -1500,6 +1708,16 @@ async function refreshState() {
 function clearProfileScopedData() {
 	state.memoryRequest?.abort();
 	state.memoryRequest = null;
+	state.fileRequest?.abort();
+	state.fileRequest = null;
+	state.fileRequestID++;
+	state.fileUploadRequest?.abort();
+	state.fileUploadRequest = null;
+	state.fileUploadInProgress = false;
+	state.fileDeletePath = "";
+	state.fileItems = [];
+	state.fileItemsRendered = false;
+	stopFilePolling();
 	state.memoryPoll?.abort();
 	state.memoryPoll = null;
 	state.statePoll?.abort();
@@ -1514,8 +1732,10 @@ function clearProfileScopedData() {
 	state.memoryNextOffset = null;
 	showStatus(ui.chatStatus, "");
 	showStatus(ui.memoryStatus, "");
+	showStatus(ui.filesStatus, "");
 	renderMessages();
 	renderMemory();
+	renderFiles();
 }
 
 function applyServerState(serverState) {
@@ -1556,7 +1776,7 @@ async function checkActiveProfile() {
 		if (profileChanged) {
 			await loadMessages();
 			if (serverState.pending_notes > 0) void pollMemoryExtraction();
-			else await loadMemory(state.memoryTab);
+			else await loadSelectedRightPanel();
 		}
 	} catch (error) {
 		if (error.name !== "AbortError") showStatus(ui.chatStatus, `Could not sync profile state: ${error.message}`, "error");
@@ -1570,14 +1790,19 @@ async function checkActiveProfile() {
 }
 
 function startProfileSync() {
-	const onVisible = () => {
+	const syncProfile = () => {
 		if (document.visibilityState === "visible") return checkActiveProfile();
 	};
+	const refreshVisible = () => {
+		if (document.visibilityState !== "visible") return;
+		if (state.rightTab === "files") void loadFiles({ quiet: true });
+		return checkActiveProfile();
+	};
 	if (typeof window.setInterval === "function" && state.profileSyncTimer === null) {
-		state.profileSyncTimer = window.setInterval(onVisible, 2000);
+		state.profileSyncTimer = window.setInterval(syncProfile, 2000);
 	}
-	window.addEventListener("focus", onVisible);
-	document.addEventListener("visibilitychange", onVisible);
+	window.addEventListener("focus", refreshVisible);
+	document.addEventListener("visibilitychange", refreshVisible);
 }
 
 async function pollServerTurn() {
@@ -1596,7 +1821,7 @@ async function pollServerTurn() {
 				state.pendingUserMessage = null;
 				await loadMessages();
 				if (settled.pending_notes > 0) void pollMemoryExtraction();
-				else await loadMemory(state.memoryTab);
+				else await loadSelectedRightPanel();
 			}
 		} else if (!controller.signal.aborted) {
 			showStatus(ui.chatStatus, "The chat is still processing.", "muted", { label: "Check again", run: () => void pollServerTurn() });
@@ -1622,13 +1847,17 @@ async function pollMemoryExtraction() {
 			const { profileChanged, stale } = applyServerState(settled);
 			if (!stale) {
 				if (profileChanged) await loadMessages();
-				await loadMemory(state.memoryTab);
+				await loadSelectedRightPanel();
 			}
 		} else if (!controller.signal.aborted) {
-			showStatus(ui.memoryStatus, "Memory extraction is still running.", "muted", { label: "Refresh notes", run: () => void loadMemory(state.memoryTab) });
+			if (state.rightTab === "files") showStatus(ui.filesStatus, "File indexing is still running.", "muted", { label: "Refresh files", run: () => void loadFiles() });
+			else showStatus(ui.memoryStatus, "Memory extraction is still running.", "muted", { label: "Refresh notes", run: () => void loadMemory(state.memoryTab) });
 		}
 	} catch (error) {
-		if (!controller.signal.aborted) showStatus(ui.memoryStatus, `Could not refresh memory: ${error.message}`, "error", { label: "Refresh notes", run: () => void loadMemory(state.memoryTab) });
+		if (!controller.signal.aborted) {
+			if (state.rightTab === "files") showStatus(ui.filesStatus, `Could not refresh files: ${error.message}`, "error", { label: "Refresh files", run: () => void loadFiles() });
+			else showStatus(ui.memoryStatus, `Could not refresh memory: ${error.message}`, "error", { label: "Refresh notes", run: () => void loadMemory(state.memoryTab) });
+		}
 	} finally {
 		if (state.memoryPoll === controller) state.memoryPoll = null;
 	}
@@ -1680,7 +1909,7 @@ async function sendMessage() {
 				state.pendingUserMessage = null;
 				await loadMessages();
 				if (serverState.pending_notes > 0) void pollMemoryExtraction();
-				else await loadMemory(state.memoryTab);
+				else await loadSelectedRightPanel();
 			}
 		} catch {
 			// Keep the draft and request ID so a manual retry cannot duplicate an accepted turn.
@@ -1696,7 +1925,7 @@ async function sendMessage() {
 		void loadComposerVoiceReadiness();
 		await loadMessages();
 		if (serverState.pending_notes > 0) void pollMemoryExtraction();
-		else await loadMemory(state.memoryTab);
+		else await loadSelectedRightPanel();
 	} catch (error) {
 		showStatus(ui.chatStatus, `Reply received; status refresh failed: ${error.message}`, "error");
 	}
@@ -1844,9 +2073,18 @@ ui.settingsRetryModels.addEventListener("click", async () => await loadSettingsM
 document.querySelectorAll("[data-memory-tab]").forEach((button) => {
 	button.addEventListener("click", () => {
 		state.memoryPoll?.abort();
-		void loadMemory(button.dataset.memoryTab);
+		state.rightTab = button.dataset.memoryTab;
+		updateMemoryTabs();
+		if (state.rightTab === "files") {
+			void loadFiles();
+		} else {
+			stopFilePolling();
+			void loadMemory(state.rightTab);
+		}
 	});
 });
+ui.addFilesButton.addEventListener("click", () => ui.fileInput.click());
+ui.fileInput.addEventListener("change", () => void handleFileSelection());
 ui.chatTab.addEventListener("click", () => setMobileView("chat"));
 ui.mobileMemoryTab.addEventListener("click", () => setMobileView("memory"));
 ui.messageForm.addEventListener("submit", (event) => {

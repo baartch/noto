@@ -58,12 +58,12 @@
 
 **Interfaces:** Reuse the Task 2 API; keep the selected tab accessible with the existing tablist keyboard and ARIA conventions. File paths are text, never HTML.
 
-- [ ] Add UI tests for tab selection, nested and unsupported files, empty list, file picker, spinner, successful/failed indexing, deletion, and replacement cancel/confirm.
-- [ ] Add tests for a delayed list response after profile change and an upload conflict caused by a concurrent creation; stale results must not appear and replacement still requires confirmation.
-- [ ] Run `bun run test` from `internal/web/ui`; confirm the new tests fail.
-- [ ] Implement the Files tab and browser file picker, per-file trash action, replacement confirmation, status/error display, and polling only while indexing; refresh profile-scoped state when switching profiles.
-- [ ] Run `bun run test` and `bun run build` from `internal/web/ui`; expect PASS and regenerated assets.
-- [ ] Run `bun run test:browser` from `internal/web/ui`; expect PASS or document environment limitations.
+- [x] Add UI tests for tab selection, nested and unsupported files, empty list, file picker, spinner, successful/failed indexing, deletion, and replacement cancel/confirm.
+- [x] Add tests for a delayed list response after profile change and an upload conflict caused by a concurrent creation; stale results must not appear and replacement still requires confirmation.
+- [x] Run `bun run test` from `internal/web/ui`; confirm the new tests fail.
+- [x] Implement the Files tab and browser file picker, per-file trash action, replacement confirmation, status/error display, and polling only while indexing; refresh profile-scoped state when switching profiles.
+- [x] Run `bun run test` and `bun run build` from `internal/web/ui`; expect PASS and regenerated assets.
+- [x] Run `bun run test:browser` from `internal/web/ui`; expect PASS or document environment limitations.
 
 ### Task 4: Final verification
 

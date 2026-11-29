@@ -2,6 +2,10 @@ import { extname, resolve, sep } from "node:path";
 
 const staticRoot = resolve(import.meta.dir, "../../static");
 const profile = { slug: "artist", name: "Artist" };
+let profileFiles = [
+	{ path: "nested/guide.md", status: "ready" },
+	{ path: "image.png", status: "unsupported" },
+];
 const profileModels = {
 	profile_slug: "artist",
 	saved_model: "model-a",
@@ -70,6 +74,28 @@ Bun.serve({
 		}
 		if (url.pathname.startsWith("/api/messages")) return json({ items: [], next_cursor: null });
 		if (url.pathname.startsWith("/api/memory")) return json({ items: [], next_offset: null });
+		if (url.pathname === "/api/files") {
+			if (request.method === "GET") {
+				return json({ items: url.searchParams.get("profile") === profile.slug ? profileFiles : [] });
+			}
+			if (request.method === "POST") {
+				const form = await request.formData();
+				const selectedProfile = form.get("profile");
+				const file = form.get("file");
+				const replace = form.get("replace") === "true";
+				if (selectedProfile !== profile.slug) return Response.json({ error: { code: "profile_conflict", message: "active profile changed" } }, { status: 409, headers: securityHeaders() });
+				const existing = profileFiles.find((item) => item.path === file?.name);
+				if (existing && !replace) return Response.json({ error: { code: "file_exists", message: "a file with this name already exists" } }, { status: 409, headers: securityHeaders() });
+				if (existing) existing.status = "ready";
+				else profileFiles.push({ path: file.name, status: "ready" });
+				return Response.json({ path: file.name, status: "indexing" }, { status: 202, headers: securityHeaders() });
+			}
+			if (request.method === "DELETE") {
+				const body = await request.json();
+				if (body.profile === profile.slug) profileFiles = profileFiles.filter((item) => item.path !== body.path);
+				return new Response(null, { status: 204, headers: securityHeaders() });
+			}
+		}
 		if (url.pathname === "/api/settings") return json({ active_profile_slug: profile.slug, profiles: [profile] });
 		if (url.pathname.startsWith("/api/settings/models")) return json(profileModels);
 		if (url.pathname === "/api/voice") {
